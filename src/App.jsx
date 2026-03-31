@@ -152,7 +152,7 @@ const DEFAULT_STORE_INFO = {
   address: "12 H\u1ebb m 3, Ph\u01b0\u1eddng B\u00ecnh Th\u1ea1nh, TP.HCM",
   phone: "0984812678", taxCode: "MST: H\u1ed9 KD \u2014 TT40/2021",
   email: "", website: "", zalo: "0984812678", zaloOALink: "", openHours: "06:00 \u2013 22:00",
-  storefrontDomain: "",  // URL Vercel/Netlify — dán vào để link QR dùng mãi
+  storefrontDomain: "https://dht-restaurantv1-0-uj6k-r9zqzhq8k.vercel.app",  // URL Vercel
   logo: "\ud83d\uded2", slogan: "T\u01b0\u01a1i ngon \u2014 Gi\u00e1 t\u1ed1t \u2014 Giao t\u1eadn nh\u00e0",
   receiptFooter: "C\u1ea3m \u01a1n qu\u00fd kh\u00e1ch! H\u1eb9n g\u1eb7p l\u1ea1i \u2764\ufe0f",
 };
@@ -11899,7 +11899,7 @@ Chỉ trả về JSON (không thêm text, không markdown):
 // ── Main AppManager component ──
 // ── UpdateChecker: kiểm tra & cập nhật phiên bản tự động ──
 const CURRENT_VERSION = "1.0.0";
-const VERSION_URL = "https://dhtrestaurant.vercel.app/version.json"; // URL kiểm tra phiên bản
+const VERSION_URL = "https://dht-restaurantv1-0-uj6k-r9zqzhq8k.vercel.app/version.json"; // URL kiểm tra phiên bản
 
 function UpdateChecker() {
   const [status, setStatus] = useState("idle"); // idle | checking | up-to-date | update-available | error

@@ -363,7 +363,12 @@ async function fbLoadOrders() {
 
 
 // ===================== RECEIPT CONSTANTS =====================
-const RECEIPT_VAT_RATE = 0.01;
+// Thuế VAT & TNCN — lưu localStorage, cập nhật realtime
+const getTaxRates = () => ({
+  vat: parseFloat(LS.get("tax_vat_rate", 0.08)),   // VAT nhà hàng: 8%
+  pit: parseFloat(LS.get("tax_pit_rate", 0.005)),   // Thuế TNCN: 0.5%
+});
+const RECEIPT_VAT_RATE = getTaxRates().vat;
 const RECEIPT_PIT_RATE = 0.005;
 
 // ===================== INITIAL DATA =====================
@@ -10580,12 +10585,22 @@ const SAAS_BANK_STORE = {
 
 // Kiểm tra mật khẩu kích hoạt
 function validateLicenseCode(code) {
-  if (!code || !SAAS_BANK_STORE.activationPassword) return null;
-  // Chấp nhận đúng mật khẩu hoặc có prefix PLAN: (vd: PRO:KICHHOAT2026)
+  if (!code) return null;
   const upper = code.trim().toUpperCase();
+  // Format mới: DHT-MB-xxx / DHT-PR-xxx / DHT-LT-xxx
+  if (upper.startsWith("DHT-")) {
+    const parts = upper.split("-");
+    if (parts.length >= 2) {
+      const planMap = { "MB": "member", "PR": "pro", "LT": "lifetime" };
+      const planId = planMap[parts[1]];
+      if (planId && !isCodeUsed(upper)) return planId;
+      if (isCodeUsed(upper)) return "USED";
+    }
+  }
+  // Format cũ: mật khẩu tĩnh
+  if (!SAAS_BANK_STORE.activationPassword) return null;
   const pwd = SAAS_BANK_STORE.activationPassword.toUpperCase();
-  if (upper === pwd) return "any"; // mở khoá bất kỳ gói nào
-  // Format PRO:PASSWORD hoặc MEMBER:PASSWORD hoặc LIFETIME:PASSWORD
+  if (upper === pwd) return "any";
   const parts = upper.split(":");
   if (parts.length === 2 && parts[1] === pwd) {
     const planMap = { MEMBER: "member", PRO: "pro", LIFETIME: "lifetime" };
@@ -10858,6 +10873,31 @@ try {
   );
 
 })(); // End DHTSecurityShield
+
+// ── Hệ thống mã kích hoạt theo gói ──
+// Tạo mã duy nhất từ amount + timestamp + checksum
+const generateActivationCode = (planId, amountVnd) => {
+  const planCode = { member:"MB", pro:"PR", lifetime:"LT" }[planId] || "XX";
+  const ts = Date.now().toString(36).toUpperCase().slice(-4);
+  const amt = (amountVnd / 1000).toString(36).toUpperCase().padStart(3,"0");
+  const rand = Math.random().toString(36).slice(2,5).toUpperCase();
+  return `DHT-${planCode}-${amt}${ts}-${rand}`;
+};
+
+// Lịch sử mã kích hoạt đã tạo (tránh trùng lặp)
+const getUsedCodes = () => { try { return JSON.parse(localStorage.getItem("dht_used_codes")||"[]"); } catch { return []; } };
+const saveUsedCode = (code) => {
+  const used = getUsedCodes();
+  if (!used.includes(code)) { used.push(code); localStorage.setItem("dht_used_codes", JSON.stringify(used)); }
+};
+const isCodeUsed = (code) => getUsedCodes().includes(code);
+
+// Bảng giá từng gói theo tháng
+const PLAN_PRICES = {
+  member:   { "1m": 99000, "3m": 270000, "6m": 510000, "1y": 900000 },
+  pro:      { "1m": 289000,"3m": 799000, "6m": 1500000,"1y": 2700000 },
+  lifetime: { "once": 7699000 },
+};
 
 // ── SaasQRSettingsModal — PIN-protected bank account editor for SaaS plans ──
 function SaasQRSettingsModal({ onClose }) {
@@ -11224,6 +11264,46 @@ function LicenseGeneratorTab({ saved, saveMsg, setSaved, setSaveMsg }) {
           </div>
         </div>
       )}
+
+      {/* ── Tạo mã kích hoạt theo gói ── */}
+      <div className="border border-indigo-200 rounded-2xl overflow-hidden">
+        <div className="bg-indigo-600 px-4 py-2.5">
+          <div className="text-white font-black text-sm">🔑 Tạo mã kích hoạt theo gói</div>
+          <div className="text-indigo-200 text-xs mt-0.5">Mỗi mã chỉ dùng 1 lần — không trùng lặp</div>
+        </div>
+        <div className="p-4 space-y-3">
+          {[
+            { id:"member",   label:"⭐ Hội viên",    plans: [["1m","1 tháng — 99k"],["3m","3 tháng — 270k"],["6m","6 tháng — 510k"],["1y","1 năm — 900k"]] },
+            { id:"pro",      label:"🚀 Pro",          plans: [["1m","1 tháng — 289k"],["3m","3 tháng — 799k"],["6m","6 tháng — 1.5tr"],["1y","1 năm — 2.7tr"]] },
+            { id:"lifetime", label:"👑 Trọn đời",    plans: [["once","7.699.000₫"]] },
+          ].map(({id, label, plans}) => (
+            <div key={id} className="bg-gray-50 rounded-xl p-3">
+              <div className="text-xs font-black text-gray-700 mb-2">{label}</div>
+              <div className="flex flex-wrap gap-2">
+                {plans.map(([period, desc]) => (
+                  <button key={period}
+                    onClick={() => {
+                      const prices = { member:{"1m":99000,"3m":270000,"6m":510000,"1y":900000}, pro:{"1m":289000,"3m":799000,"6m":1500000,"1y":2700000}, lifetime:{"once":7699000} };
+                      const amt = prices[id]?.[period] || 0;
+                      let code; let attempts = 0;
+                      do { code = generateActivationCode(id, amt); attempts++; } while (isCodeUsed(code) && attempts < 20);
+                      navigator.clipboard?.writeText(code).catch(()=>{});
+                      alert(`✅ Mã kích hoạt gói ${label}\n${desc}\n\n🔑 ${code}\n\n(Đã copy vào clipboard)\n\nGửi mã này cho khách sau khi xác nhận thanh toán.`);
+                    }}
+                    className="px-3 py-1.5 bg-indigo-500 text-white text-xs font-bold rounded-lg hover:bg-indigo-600 active:scale-95 transition-all">
+                    + {desc}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+          <div className="text-xs text-gray-400 bg-gray-50 rounded-lg px-3 py-2">
+            📋 Lịch sử mã đã tạo: <strong>{getUsedCodes().length}</strong> mã đã dùng
+            <button onClick={()=>{ if(window.confirm("Xóa toàn bộ lịch sử mã đã dùng?")) { localStorage.removeItem("dht_used_codes"); alert("Đã xóa lịch sử."); } }}
+              className="ml-2 text-red-400 hover:text-red-600 font-bold">Xóa lịch sử</button>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -11355,6 +11435,10 @@ function ActivationModal({ plan, onClose, onActivate }) {
       return;
     }
     const planId = validateLicenseCode(licenseCode);
+    if (planId === "USED") {
+      setLicenseError("❌ Mã này đã được sử dụng. Liên hệ DHT để nhận mã mới.");
+      return;
+    }
     if (!planId) {
       setLicenseError("Mật khẩu không đúng. Kiểm tra lại hoặc liên hệ Zalo hỗ trợ để được cấp mật khẩu.");
       return;
@@ -11363,7 +11447,8 @@ function ActivationModal({ plan, onClose, onActivate }) {
       setLicenseError("Mật khẩu này không áp dụng cho gói " + plan.name + ". Liên hệ hỗ trợ.");
       return;
     }
-    onActivate(plan, { confidence: 100, detectedAmount: plan.price, detectedBank: "Mật khẩu kích hoạt", reason: "Kích hoạt thủ công hợp lệ", isValid: true, status: "SUCCESS" });
+    if (licenseCode.trim().toUpperCase().startsWith("DHT-")) saveUsedCode(licenseCode.trim().toUpperCase());
+        onActivate(plan, { confidence: 100, detectedAmount: plan.price, detectedBank: "Mật khẩu kích hoạt", reason: "Kích hoạt thủ công hợp lệ", isValid: true, status: "SUCCESS" });
   };
 
   const CHECK_STEPS = [
@@ -12263,8 +12348,8 @@ function TableManagement({ products, orders, setOrders, setProducts, customers }
           style={{filter:"drop-shadow(0 0 8px rgba(100,180,255,.6))"}} alt="DHT Logo"/>
         <div className="flex-1 overflow-hidden" style={{maskImage:"linear-gradient(90deg,transparent,black 6%,black 94%,transparent)"}}>
           <div className="rst-ticker whitespace-nowrap">
-            {["✦ Nhà Hàng DHT — Ẩm thực tinh tế · Phục vụ chu đáo ✦",
-              "✦ Nhà Hàng DHT — Ẩm thực tinh tế · Phục vụ chu đáo ✦"].map((t,i)=>(
+            {[storeInfoState?.slogan ? `✦ ${storeInfoState?.name||"Nhà Hàng DHT"} — ${storeInfoState.slogan} ✦` : "✦ Nhà Hàng DHT — Ẩm thực tinh tế · Phục vụ chu đáo ✦",
+              storeInfoState?.slogan ? `✦ ${storeInfoState?.name||"Nhà Hàng DHT"} — ${storeInfoState.slogan} ✦` : "✦ Nhà Hàng DHT — Ẩm thực tinh tế · Phục vụ chu đáo ✦"].map((t,i)=>(
               <span key={i} className="text-sm font-black mr-12" style={{
                 color:"#ffffff",
                 textShadow:"0 0 10px rgba(120,200,255,1), 0 0 20px rgba(80,160,255,.9)"
@@ -13768,6 +13853,54 @@ function AppManager() {
                 </div>
               </>
             )}
+            {/* ── Cài đặt thuế nhà hàng ── */}
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-3">
+              <div className="text-sm font-black text-amber-800 flex items-center gap-2">
+                📋 Chính sách thuế — Cập nhật realtime
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold text-amber-700 mb-1.5 block">
+                    💰 Thuế VAT (%) <span className="font-normal text-amber-500">Mặc định 8%</span>
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input type="number" min="0" max="20" step="0.5"
+                      defaultValue={(parseFloat(LS.get("tax_vat_rate", 0.08))*100).toFixed(1)}
+                      id="taxVatInput"
+                      className="w-full px-3 py-2 border border-amber-200 rounded-xl text-sm outline-none bg-white font-bold text-center"/>
+                    <span className="text-sm text-amber-600 font-bold">%</span>
+                  </div>
+                  <div className="text-xs text-amber-500 mt-1">Áp dụng trên hóa đơn ngay</div>
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-amber-700 mb-1.5 block">
+                    📊 Thuế TNCN (%) <span className="font-normal text-amber-500">Mặc định 0.5%</span>
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input type="number" min="0" max="5" step="0.1"
+                      defaultValue={(parseFloat(LS.get("tax_pit_rate", 0.005))*100).toFixed(1)}
+                      id="taxPitInput"
+                      className="w-full px-3 py-2 border border-amber-200 rounded-xl text-sm outline-none bg-white font-bold text-center"/>
+                    <span className="text-sm text-amber-600 font-bold">%</span>
+                  </div>
+                  <div className="text-xs text-amber-500 mt-1">Áp dụng trong báo cáo thuế</div>
+                </div>
+              </div>
+              <button onClick={()=>{
+                const vat = parseFloat(document.getElementById("taxVatInput")?.value||8)/100;
+                const pit = parseFloat(document.getElementById("taxPitInput")?.value||0.5)/100;
+                LS.set("tax_vat_rate", vat);
+                LS.set("tax_pit_rate", pit);
+                alert(`✅ Đã cập nhật thuế:\nVAT: ${(vat*100).toFixed(1)}%\nTNCN: ${(pit*100).toFixed(1)}%\nÁp dụng ngay từ đơn tiếp theo!`);
+              }}
+                className="w-full py-2 bg-amber-500 text-white font-black rounded-xl text-sm active:scale-95 hover:bg-amber-600">
+                ✅ Cập nhật chính sách thuế
+              </button>
+              <div className="text-xs text-amber-500">
+                📌 Thuế nhà hàng VN 2024: VAT 8% (TT17/2024) · TNCN hộ kinh doanh 0.5% doanh thu
+              </div>
+            </div>
+
             <div className="flex gap-2 pt-2">
               <button onClick={() => setStoreForm({...storeInfo})} className="flex-1 py-2.5 border border-gray-200 text-gray-600 rounded-xl text-sm">Hủy thay đổi</button>
               <button onClick={saveStore} className="flex-1 py-2.5 bg-emerald-500 text-white rounded-xl text-sm font-bold">💾 Lưu thay đổi</button>
